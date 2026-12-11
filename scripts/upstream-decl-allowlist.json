@@ -1,0 +1,10 @@
+{
+  "note": "Declarations upstream introduces that we intentionally do not keep. Any entry here disables the guard for that single upstream identifier, so every entry must carry a reason. Keep this list short: the guard exists to catch silent merge losses, not to silence real ones.",
+  "entries": [
+    {
+      "file": "core/src/utils/network.js",
+      "name": "configuredClientVersion",
+      "reason": "Upstream uses it in a one-line guard. We replaced that guard with applyServerVersionInfo(), which rejects downgrade version_info instead of accepting it. The identifier is not referenced anywhere in our network.js, so nothing can throw."
+    }
+  ]
+}

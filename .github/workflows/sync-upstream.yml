@@ -33,6 +33,7 @@ jobs:
           git remote add upstream https://github.com/Xb-Fishing/qq-farm-evolution.git || \
             git remote set-url upstream https://github.com/Xb-Fishing/qq-farm-evolution.git
           git fetch upstream main --no-tags
+          echo "SYNC_BASE=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
 
       - name: Audit upstream changes before merge
         id: audit_pre
@@ -51,6 +52,15 @@ jobs:
             git add web/src/components/Sidebar.vue package.json
             git commit -m "chore: keep source link hidden and root version aligned after upstream sync"
           fi
+
+      - name: Fail if merge dropped an upstream declaration
+        run: |
+          # -X ours keeps our side of a conflict, which can silently delete a
+          # declaration upstream just added while keeping the code that uses it.
+          # That parses cleanly and only throws "X is not defined" at runtime,
+          # i.e. the bot boots fine until the next restart. Block the push.
+          node scripts/check-upstream-declarations.js \
+            --base "$SYNC_BASE" --theirs upstream/main --ours HEAD
 
       - name: Audit card license after merge
         id: audit_post

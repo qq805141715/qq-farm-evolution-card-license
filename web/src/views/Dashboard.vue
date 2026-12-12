@@ -5,6 +5,7 @@ import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
 import api from '@/api'
 import AccountModal from '@/components/AccountModal.vue'
 import CheckCountdowns from '@/components/CheckCountdowns.vue'
+import DailyEarnings from '@/components/DailyEarnings.vue'
 import SessionRuntimeStatus from '@/components/SessionRuntimeStatus.vue'
 import BaseButton from '@/components/ui/BaseButton.vue'
 import BaseInput from '@/components/ui/BaseInput.vue'
@@ -13,7 +14,7 @@ import { useAccountStore } from '@/stores/account'
 import { useBagStore } from '@/stores/bag'
 import { useStatusStore } from '@/stores/status'
 import { useToastStore } from '@/stores/toast'
-import { AUTOMATION_CATEGORY_LABELS, AUTOMATION_LOG_EVENT_GROUPS, getDailyEventCategory, matchesRuntimeLogFilter } from '@/utils/automation-observability'
+import { AUTOMATION_CATEGORY_LABELS, AUTOMATION_LOG_EVENT_GROUPS, RANCH_LOG_EVENT_LABELS, getDailyEventCategory, matchesRuntimeLogFilter } from '@/utils/automation-observability'
 import { formatDuration } from '@/utils/duration'
 import { formatCouponAmount, formatGoldAmount, formatGoldBeanAmount } from '@/utils/number-format'
 
@@ -398,7 +399,7 @@ const filteredOperations = computed(() => {
 })
 
 function getEventLabel(event: string) {
-  return eventLabelMap[event] || event
+  return RANCH_LOG_EVENT_LABELS[event] || eventLabelMap[event] || event
 }
 
 function formatBucketTime(item: any) {
@@ -1053,7 +1054,7 @@ useIntervalFn(updateRuntimeCounters, 1000)
               <span class="mr-2 select-none text-gray-400">[{{ formatLogTime(log.time, log.ts) }}]</span>
               <span class="mr-2 rounded px-1.5 py-0.5 text-xs font-bold" :class="getLogTagClass(log.tag)">{{ log.tag }}</span>
               <span v-if="log.meta?.event" class="mr-2 rounded bg-blue-50 px-1.5 py-0.5 text-xs text-blue-500 dark:bg-blue-900/20 dark:text-blue-400">{{ getEventLabel(log.meta.event) }}</span>
-              <span v-if="log.meta?.automationCategory" class="mr-2 text-xs text-violet-500">{{ AUTOMATION_CATEGORY_LABELS[log.meta.automationCategory] || '' }}</span>
+              <span v-if="log.meta?.automationCategory && AUTOMATION_CATEGORY_LABELS[log.meta.automationCategory] !== log.tag" class="mr-2 text-xs text-violet-500">{{ AUTOMATION_CATEGORY_LABELS[log.meta.automationCategory] || '' }}</span>
               <span :class="getLogMsgClass(log.tag)">{{ log.msg }}</span>
             </div>
           </div>
@@ -1062,6 +1063,11 @@ useIntervalFn(updateRuntimeCounters, 1000)
 
       <div class="min-w-0 flex flex-col gap-5">
         <CheckCountdowns />
+        <DailyEarnings
+          v-if="currentStatusReady && status?.farmDailyEarnings"
+          :data="status.farmDailyEarnings"
+          class="ui-card rounded-xl p-4"
+        />
 
         <div class="ui-card flex-1 rounded-lg p-5">
           <h3 class="mb-3 flex items-center gap-2 text-lg font-medium">

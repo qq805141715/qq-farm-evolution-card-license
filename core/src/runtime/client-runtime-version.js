@@ -1,12 +1,11 @@
 const CLIENT_VERSION_RE = /^\d+(?:\.\d+){2,4}(?:_\d{8})?$/;
 // QQ build metadata and the WeChat client version are maintained independently.
-// 2026-12-10: 网关开始对 1.17.0.4_20261117 回 KickoutNotify「客户端版本过低」，
-// 与 muyuewang/qq-farm-bot-404 的 1.18.0.6_20261201 对齐；实号（微信）已验证可正常登录。
-// QQ 版本跟随游戏客户端参考版本，随上游更新自动前进，避免漏改硬编码后被踢。
-const VERIFIED_CLIENT_VERSION = require('../gameConfig/GameClientReference.json').version;
-// 微信侧界面显示 1.18.0.7，但连接参数必须带构建日期的 1.18.0.6_20261201
-// （裸 1.18.0.7 会被网关按 code=10「客户端版本过低」踢下线）。
-const WECHAT_CLIENT_VERSION = '1.18.0.6_20261201';
+// 2026-12-10: 网关开始对 1.17.0.4_20261117 回 KickoutNotify「客户端版本过低」。
+// 2026-12-12: 两端版本都改为跟随 GameClientReference.json（上游同步抓包所得），
+// 此前微信侧硬编码 1.18.0.6_20261201，上游升到 1.18.1.14_20261210 后会漏改，
+// 下次登录就要吃 code=10「客户端版本过低」被踢。
+const { version: VERIFIED_CLIENT_VERSION, wechatVersion: WECHAT_CLIENT_VERSION } = require('../gameConfig/GameClientReference.json');
+// 微信侧界面显示的是不带构建日期的版本号（如 1.18.0.7），连接时必须换成带日期的构建号。
 const WECHAT_UI_VERSION = '1.18.0.7';
 function platformVersion(platform) {
   return platform === 'wx' ? WECHAT_CLIENT_VERSION : VERIFIED_CLIENT_VERSION;

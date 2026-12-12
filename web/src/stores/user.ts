@@ -132,6 +132,9 @@ export const useUserStore = defineStore('user', () => {
     return date.toLocaleString('zh-CN')
   })
 
+  // 递增计数用于识别"登录/登出期间会话已被别的操作改过"，
+  // 避免过期的响应把新 token 覆盖掉。声明在此，供 login / logout / 刷新共用。
+  let sessionChange = 0
   async function login(username: string, password: string): Promise<LoginResult> {
     const attempt = ++sessionChange
     const previousToken = token.value

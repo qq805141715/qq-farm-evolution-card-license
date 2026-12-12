@@ -140,20 +140,20 @@ function main() {
     const ours = String(args.ours || 'HEAD');
     let base = args.base ? String(args.base) : null;
 
-    // A caller-supplied base is only usable when it is an ancestor of theirs.
-    // When upstream has nothing new, "our HEAD" is a descendant of theirs, and
-    // diffing forwards from it produces a *reverse* diff: every line we ever
-    // changed shows up as an "addition" upstream supposedly made. Treating that
-    // as a loss report is the false-positive this guard must never emit, because
-    // it would fail the scheduled sync on every quiet run.
-    if (base) {
-        try {
-            git(['merge-base', '--is-ancestor', base, theirs]);
-        } catch {
-            base = null;
-        }
-    }
-    if (!base) base = git(['merge-base', ours, theirs]).trim();
+    // The window must cover exactly the commits upstream added since we last
+    // merged, so the base is the merge base of the caller's base and upstream.
+    //
+    // Do not require the base to be an ancestor of theirs: our main carries
+    // private commits, so our pre-merge HEAD is essentially never an ancestor of
+    // upstream's tip. Rejecting it in that case degrades this guard to an empty
+    // comparison that always prints OK - a false negative, worse than no guard.
+    // That is what happened on the 2026-12-12 sync run before this was fixed.
+    //
+    // Resolving through merge-base also preserves the quiet-run property: when
+    // upstream has nothing new the window is empty, so no line of ours can be
+    // reported as an upstream declaration we lost.
+    if (base) base = git(['merge-base', base, theirs]).trim();
+    else base = git(['merge-base', ours, theirs]).trim();
 
     const allowlist = loadAllowlist();
     const allowed = new Set(allowlist.map(entry => `${entry.file}::${entry.name}`));

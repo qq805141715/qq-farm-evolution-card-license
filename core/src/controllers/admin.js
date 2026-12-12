@@ -522,6 +522,7 @@ function startAdminServer(dataProvider) {
   });
   registerAdminSuperAdminRoutes({
     app,
+    provider,
     store,
     userStore,
     logger: adminLogger,

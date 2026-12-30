@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import type { AdminTabKey } from '@/components/admin/AdminPanelTabs.vue'
-import { onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import AdminAlertModal from '@/components/admin/AdminAlertModal.vue'
 import AdminCardConfirmModals from '@/components/admin/AdminCardConfirmModals.vue'
 import AdminCardPanel from '@/components/admin/AdminCardPanel.vue'
@@ -20,14 +21,37 @@ import { useToastStore } from '@/stores/toast'
 
 const toast = useToastStore()
 
-const savedAdminTab = localStorage.getItem('admin-active-tab')
-const activeTab = ref<AdminTabKey>(['card', 'user', 'log', 'system'].includes(savedAdminTab || '')
-  ? savedAdminTab as AdminTabKey
-  : 'card')
+const route = useRoute()
+const panel = ref<HTMLElement | null>(null)
+const adminTabKeys: AdminTabKey[] = ['card', 'user', 'log', 'system']
+let savedAdminTab: AdminTabKey = 'card'
+try {
+  const stored = localStorage.getItem('admin-active-tab')
+  if (stored && (adminTabKeys as string[]).includes(stored))
+    savedAdminTab = stored as AdminTabKey
+}
+catch {}
 
-watch(activeTab, (newTab) => {
-  localStorage.setItem('admin-active-tab', newTab)
+const displayedTab = ref(savedAdminTab)
+const activeTab = computed({
+  get: () => displayedTab.value,
+  set(tab: AdminTabKey) {
+    if (!adminTabKeys.includes(tab))
+      return
+    displayedTab.value = tab
+    savedAdminTab = tab
+    try { localStorage.setItem('admin-active-tab', tab) }
+    catch {}
+  },
 })
+watch(() => route.query.section, async (section) => {
+  displayedTab.value = section === 'program-update' ? 'system' : savedAdminTab
+  if (section === 'program-update') {
+    await nextTick()
+    if (route.query.section === section)
+      panel.value?.querySelector('[aria-label="程序更新"]')?.scrollIntoView?.({ block: 'start' })
+  }
+}, { immediate: true })
 
 const tabs = [
   { key: 'card', label: '卡密', icon: 'i-carbon-ticket' },
@@ -228,7 +252,7 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="admin-panel">
+  <div ref="panel" class="admin-panel">
     <AdminPanelHeader
       :total-cards="cards.length"
       :unused-time-cards-count="unusedTimeCardsCount"

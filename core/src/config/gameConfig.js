@@ -90,6 +90,14 @@ function loadConfigs() {
             const eventPlants = JSON.parse(fs.readFileSync(eventPlantPath, 'utf8'));
             for (const entry of eventPlants) {
                 if (isInvalidPlant(entry)) continue;
+                // Keep old land labels even when no reviewed footprint can authorize planting.
+                // A display row must never replace the current seed or fruit index.
+                if (entry.display_only === true) {
+                    if (!plantMap.has(entry.id)) {
+                        plantMap.set(entry.id, { id: entry.id, name: entry.name, asset_name: entry.asset_name, size: 0 });
+                    }
+                    continue;
+                }
                 const existing = plantMap.get(Number(entry.id));
                 const plant = {
                     ...(existing || {}),
@@ -777,7 +785,10 @@ function getSeedLevel(seedId) {
 /** 获取果实单价 */
 function getFruitPrice(fruitId) {
     const item = itemInfoMap.get(Number(fruitId) || 0);
-    return item ? Number(item.price) || 0 : 0;
+    if (!item || item.catalogOnly || item.sell_cond || item.cond_sells || typeof item.sells !== 'string') return 0;
+    const directGold = /^1001:(\d+)$/.exec(item.sells);
+    const price = Number(directGold?.[1]);
+    return Number.isSafeInteger(price) ? price : 0;
 }
 
 /** 根据种子ID获取果实层级 */

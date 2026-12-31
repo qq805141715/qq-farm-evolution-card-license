@@ -6,6 +6,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.WxLoginService = void 0;
 const node_crypto_1 = __importDefault(require("node:crypto"));
 const { registerQrSession } = require("./qr-registration");
+const { parseQrPoll } = require("./qr-poll");
 const { getNativeWxLoginCode } = require("./native-protocol");
 function asRecord(value) {
     return value !== null && typeof value === "object" && !Array.isArray(value)
@@ -40,6 +41,17 @@ function storeCookies(cookies, headers) {
     }
 }
 const transientQrErrors = new Set(["EAI_AGAIN", "ECONNRESET", "ETIMEDOUT", "UND_ERR_CONNECT_TIMEOUT", "UND_ERR_SOCKET"]);
+// Diagnostic only. A partial response still has an unknown outcome and cannot be replayed.
+function requestFailure(error, response, timedOut) {
+    const code = error?.code ?? error?.cause?.code;
+    if (timedOut || ["ETIMEDOUT", "UND_ERR_CONNECT_TIMEOUT", "UND_ERR_HEADERS_TIMEOUT", "UND_ERR_BODY_TIMEOUT"].includes(code))
+        return response ? "body_timeout" : "timeout";
+    if (response) return "body_read_failed";
+    if (error?.name === "AbortError" || code === "ABORT_ERR") return "aborted";
+    if (transientQrErrors.has(code) || ["ENOTFOUND", "ECONNREFUSED", "ENETUNREACH", "EHOSTUNREACH"].includes(code))
+        return "network";
+    return "unknown";
+}
 const stageLabel = {
     qr_page: "微信扫码页面", qr_image: "微信二维码图片", qr_poll: "微信扫码状态",
     refresh_token: "微信凭据续期", login_buffer: "微信登录凭据兑换", user_info: "微信用户信息",
@@ -115,7 +127,8 @@ async function request(stage, url, cookies, init = {}, timeout = 35e3) {
                 const transientTransport = stage === "login_buffer" && !response
                     && transientQrErrors.has(error?.code ?? error?.cause?.code);
                 throw Object.assign(new Error(`${stageLabel[stage] || "微信授权兑换"}网络异常，请稍后重试`), {
-                    wxStage: stage, ...(transientTransport ? { transientTransport } : {}),
+                    wxStage: stage, wxFailure: requestFailure(error, response, controller.signal.aborted),
+                    ...(transientTransport ? { transientTransport } : {}),
                 });
             }
             response.body?.cancel().catch(() => {});
@@ -138,7 +151,7 @@ function responseData(response, stage) {
     try {
         return asRecord(JSON.parse(response.body.toString("utf8")));
     } catch {
-        throw Object.assign(new Error(stageLabel[stage] + "响应格式异常"), { wxStage: stage });
+        throw Object.assign(new Error(stageLabel[stage] + "响应格式异常"), { wxStage: stage, wxFailure: "invalid_json" });
     }
 }
 function positiveSeconds(value, fallback = DEFAULT_CREDENTIAL_EXPIRES_IN_SECONDS) {
@@ -173,6 +186,7 @@ function credentialResponseError(stage, data) {
     const error = new Error(`WeChat ${stage} failed: code=${code ?? "unknown"} ${reason}`);
     error.wxStage = stage;
     error.wxCode = code;
+    if (code === null || code === 0) error.wxFailure = "invalid_structure";
     return error;
 }
 function credentialHttpError(stage, status) {
@@ -220,34 +234,32 @@ class WxLoginService {
             throw new Error(`Unable to download WeChat QR image (HTTP ${qr.status})`);
         return { session: { cookies, uuid, guid }, qr: qr.body };
     }
-    async poll(session) {
+    async poll(session, isCurrent = () => true) {
         if (session.oauthCode || session.oauthCallbackComplete)
             return "authorized";
-        assertRegistration(session);
-        const params = new URLSearchParams({ uuid: String(session.uuid || ""), _: String(Date.now()) });
-        const response = await request("qr_poll", `${QR_POLL_URL}?${params}`, session.cookies, {}, 35e3);
+        const { uuid, guid, registration, cookies } = session;
+        const ensureCurrent = () => {
+            if (!isCurrent() || session.uuid !== uuid || session.guid !== guid
+                || session.registration !== registration || session.cookies !== cookies)
+                throw Object.assign(new Error("本次扫码已过期，请重新获取二维码"), { wxStage: "qr_registration" });
+            assertRegistration(session);
+        };
+        ensureCurrent();
+        const params = new URLSearchParams({ uuid: String(uuid || ""), _: String(Date.now()) });
+        // A failed, cancelled or late poll must not modify the live cookie jar.
+        const pending = new Map(cookies);
+        const response = await request("qr_poll", `${QR_POLL_URL}?${params}`, pending, {}, 35e3);
+        ensureCurrent();
         if (response.status < 200 || response.status >= 300)
             throw Object.assign(new Error(`微信扫码状态查询失败（HTTP ${response.status}）`), {
                 wxStage: "qr_poll", httpStatus: response.status,
             });
-        const body = response.body.toString("utf8");
-        const errcode = /wx_errcode\s*=\s*(\d+)/.exec(body)?.[1];
-        if (errcode === "408")
-            return "waiting";
-        if (errcode === "404")
-            return "scanned";
-        if (errcode === "403")
-            return "cancelled";
-        if (errcode === "402")
-            return "expired";
-        if (errcode === "405") {
-            const code = /wx_code\s*=\s*["']([^"']+)["']/.exec(body)?.[1];
-            if (!code)
-                throw new Error("WeChat authorization response did not include a code");
-            session.oauthCode = code;
-            return "authorized";
+        const { state, code } = parseQrPoll(response.body);
+        if (state !== "cancelled" && state !== "expired") {
+            for (const [name, value] of pending) cookies.set(name, value);
         }
-        throw new Error("Unrecognized WeChat QR polling response");
+        if (state === "authorized") session.oauthCode = code;
+        return state;
     }
     async confirm(session) {
         if (session.loginBuffer && session.openid)
@@ -287,8 +299,10 @@ class WxLoginService {
                     "Referer": `${new URL(QR_CONNECT_URL).origin}/`,
                     "Ual-Access-Guid": guid,
                 },
-            }).catch(() => {
-                throw Object.assign(new Error("微信授权兑换网络异常，请重新获取二维码"), { wxStage: "oauth_callback" });
+            }).catch(error => {
+                throw Object.assign(new Error("微信授权兑换网络异常，请重新获取二维码"), {
+                    wxStage: "oauth_callback", wxFailure: error?.wxFailure,
+                });
             }).finally(() => session.registration?.release());
             ensureCurrent();
             const openid = cookies.get("openid");
@@ -419,7 +433,9 @@ class WxLoginService {
         const credentialExpiresAt = Date.now() + expiresIn * 1000;
         const refreshTokenRotated = refreshToken !== String(session.refreshtoken || "");
         if (!accessToken)
-            throw new Error("WeChat token refresh response missing access_token");
+            throw Object.assign(new Error("WeChat token refresh response missing access_token"), {
+                wxStage: "refresh_token", wxFailure: "invalid_structure",
+            });
         // refresh token 为滚动凭证：刷新接口成功后旧 token 已失效，后续 loginBuffer 请求即使失败，
         // 调用方也必须持久化这里的新 token，避免下一次使用旧 token 永久陷入 40030。
         session.accesstoken = accessToken;

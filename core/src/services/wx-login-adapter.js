@@ -86,13 +86,17 @@ function logCredentialFailure(message, error) {
     }
     logger.warn(message, detail);
 }
+const credentialFailures = new Set(['timeout', 'aborted', 'network', 'body_timeout', 'body_read_failed', 'invalid_json', 'invalid_structure']);
 function credentialFailureDiagnostic(error) {
     const source = asRecord(error);
     const stage = ['oauth_callback', 'refresh_token', 'login_buffer', 'issue_code'].includes(source.wxStage)
         ? source.wxStage : 'unknown';
     const httpStatus = Number.isInteger(source.httpStatus) ? source.httpStatus : null;
-    return { stage, httpStatus, upstreamStatus: Number.isInteger(source.wxCode) ? source.wxCode : httpStatus,
-        refreshStageCompleted: source.tokenRefreshSucceeded === true };
+    const upstreamStatus = Number.isInteger(source.wxCode) ? source.wxCode : httpStatus;
+    const detail = { stage, httpStatus, upstreamStatus, refreshStageCompleted: source.tokenRefreshSucceeded === true };
+    if (refusedStages.has(stage) && httpStatus === null && (upstreamStatus === null || upstreamStatus === 0))
+        detail.failure = credentialFailures.has(source.wxFailure) ? source.wxFailure : 'unknown';
+    return detail;
 }
 const discoveryFailures = new Set(['timeout', 'transient_network', 'network', 'http_status', 'invalid_json', 'invalid_structure', 'unsupported_proxy']);
 function nodeDiscoveryDiagnostic(error) {
@@ -406,10 +410,35 @@ async function checkQR(uuid, owner) {
     }
     return entry.checkPromise;
 }
+// Only repeat a read of the same still-live QR. The existing checkPromise
+// covers the delay as well, so concurrent callers cannot multiply requests.
+async function pollCurrentSession(entry, expired) {
+    const started = Date.now();
+    for (let retry = 0; ; retry++) {
+        if (expired()) return 'expired';
+        try {
+            return await wxLogin.poll(entry.session, () => !expired());
+        }
+        catch (error) {
+            if (expired()) return 'expired';
+            const temporary = ['poll_empty', 'poll_incomplete', 'poll_unknown_status'].includes(error?.wxFailure);
+            if (error?.wxStage !== 'qr_poll' || error.httpStatus != null || !temporary || retry >= 2
+                || (retry > 0 && Date.now() - started >= 20000) || entry.session.oauthCode || entry.session.oauthCallbackAttempted
+                || entry.session.oauthCallbackComplete || Date.now() + 2000 >= entry.createdAt + WX_SESSION_TTL_MS)
+                throw error;
+            logger.info?.('微信扫码状态待复查', {
+                event: 'wx_qr_poll_retry', reason: error.wxFailure, retry: retry + 1,
+                ...(Number.isInteger(error.pollStatus) ? { pollStatus: error.pollStatus } : {}),
+            });
+            await new Promise(resolve => setTimeout(resolve, 2000));
+            if (retry > 0 && Date.now() - started >= 20000) throw error;
+        }
+    }
+}
 async function checkSession(sessionId, entry) {
     const expired = () => wxSessions.get(sessionId) !== entry || Date.now() - entry.createdAt >= WX_SESSION_TTL_MS;
     try {
-        const status = entry.confirmed ? 'authorized' : await wxLogin.poll(entry.session);
+        const status = entry.confirmed ? 'authorized' : await pollCurrentSession(entry, expired);
         if (expired()) return { Success: false, Message: '二维码已过期，请重新获取' };
         switch (status) {
             case 'waiting':
@@ -481,6 +510,12 @@ async function checkSession(sessionId, entry) {
         }
     }
     catch (error) {
+        if (error?.wxStage === 'qr_poll' && error.wxFailure?.startsWith('poll_')) {
+            retireQrSession(sessionId, entry);
+            return { Success: false, definitive: true, wxStage: 'qr_poll', wxFailure: error.wxFailure,
+                ...(Number.isInteger(error.pollStatus) ? { pollStatus: error.pollStatus } : {}),
+                Message: error.message };
+        }
         const denied = error?.httpStatus === 403 && ['qr_poll', 'oauth_callback', 'login_buffer'].includes(error.wxStage);
         if (error?.wxStage === 'oauth_callback') {
             logCredentialFailure('微信授权兑换未完成', error);

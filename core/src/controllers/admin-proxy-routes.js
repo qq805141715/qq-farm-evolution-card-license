@@ -165,16 +165,6 @@ function registerAdminProxyRoutes({ app, logger }) {
     }
   }
 
-  if (typeof app.get === "function") {
-    app.get("/api/wx-login/channels", (req, res) => {
-      if (!req.currentUser) return res.status(401).json({ ok: false, error: "未登录" });
-      const channels = typeof wxLoginAdapter.listWxLoginChannels === "function"
-        ? wxLoginAdapter.listWxLoginChannels()
-        : [];
-      res.json({ ok: true, data: { channels } });
-    });
-  }
-
   app.post("/api/proxy", async (req, res) => {
     const owner = req.currentUser?.username;
     if (!owner) return res.status(401).json({ code: -1, msg: "未登录" });
@@ -207,19 +197,7 @@ function registerAdminProxyRoutes({ app, logger }) {
 
       let data;
       if (action === "getqr") {
-        let channel;
-        if (body.channel !== undefined && body.channel !== null && body.channel !== "") {
-          if (typeof body.channel !== "string" || body.channel.length > 64) {
-            return res.status(400).json({ Success: false, Message: "不支持的微信扫码渠道" });
-          }
-          channel = scanText(body.channel).toLowerCase();
-          if (channel && typeof wxLoginAdapter.isWxLoginChannelAvailable === "function"
-            && !wxLoginAdapter.isWxLoginChannelAvailable(channel)) {
-            return res.status(400).json({ Success: false, Message: "该微信扫码渠道当前不可用，请选择其他渠道" });
-          }
-          if (channel && typeof wxLoginAdapter.isWxLoginChannelAvailable !== "function") channel = undefined;
-        }
-        data = await wxLoginAdapter.getQRCode(owner, channel);
+        data = await wxLoginAdapter.getQRCode(owner);
         if (data?.Success && data.Data?.Uuid && recentlyCancelled.size)
           recentlyCancelled.delete(cancelKey(owner, data.Data.Uuid));
       } else if (action === "checkqr") {
@@ -243,12 +221,19 @@ function registerAdminProxyRoutes({ app, logger }) {
           // The browser uses Success. Generic request diagnostics use ok.
           return res.json({ ...data, ok: false });
         }
-        if (action === "jslogin" && wxStage === "node_discovery"
+        if (action === "jslogin" && (wxStage === "node_discovery" || wxStage === "code_exchange")
           && Number.isInteger(httpStatus) && httpStatus >= 100 && httpStatus <= 599
           && (httpStatus < 200 || httpStatus >= 300)) {
           const reason = httpStatus === 403 ? "upstream_http_refused" : "upstream_http_error";
           logger.warn?.("微信登录阶段未完成", {
             event: "wx_login_stage_failure", phase: action, reason, stage: wxStage, httpStatus,
+          });
+          return res.json(data);
+        }
+        if (action === "jslogin" && ["node_discovery", "long_link", "short_link", "manual_auth", "code_exchange"].includes(wxStage)
+          && ["network", "transient_network", "timeout", "unsupported_proxy", "invalid_json", "invalid_structure", "unconfirmed"].includes(data.wxFailure)) {
+          logger.warn?.("微信登录阶段未完成", {
+            event: "wx_login_stage_failure", phase: action, reason: data.wxFailure, stage: wxStage,
           });
           return res.json(data);
         }

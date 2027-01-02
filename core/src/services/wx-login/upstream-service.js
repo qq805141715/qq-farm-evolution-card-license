@@ -259,7 +259,7 @@ class WxLoginService {
         return channel.login.issueCode(session, appId, options);
       }
     }
-    return (0, import_native_protocol.getNativeWxLoginCode)(session.loginBuffer, appId);
+    return (0, import_native_protocol.getNativeWxLoginCode)(session.loginBuffer, appId, options?.isCurrent);
   }
   /**
    * 按渠道刷新长凭据。服务端轮换成功后，即使随后换 loginBuffer 失败，

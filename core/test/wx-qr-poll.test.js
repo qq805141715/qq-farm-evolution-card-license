@@ -115,7 +115,8 @@ async function setup(t, inputs, clock = Date) {
     async fetchUserInfo() { return {}; }
   }
   const adapter = load('services/wx-login-adapter', {
-    './wx-login/multi-channel-service': { WxLoginService: Fake }, '../models/store': {},
+    './wx-login/service': { WxLoginService: Fake }, '../models/store': {},
+    './wx-login/multi-channel-service': { WxLoginService: Fake },
     './logger': { createModuleLogger: () => ({ warn: (...args) => observed.messages.push(args) }) },
   }, {
     Date: clock,

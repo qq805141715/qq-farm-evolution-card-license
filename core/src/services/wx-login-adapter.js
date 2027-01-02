@@ -99,6 +99,29 @@ function credentialFailureDiagnostic(error) {
     return detail;
 }
 const discoveryFailures = new Set(['timeout', 'transient_network', 'network', 'http_status', 'invalid_json', 'invalid_structure', 'unsupported_proxy']);
+const linkStages = new Map([
+    ['long_link', '微信登录长连接'], ['short_link', '微信登录短连接'],
+    ['manual_auth', '微信登录凭据校验'], ['code_exchange', '微信换取登录码'],
+]);
+function isLinkFailure(error) {
+    return error?.wxStage === 'node_discovery' || linkStages.has(error?.wxStage);
+}
+function linkFailureResult(error) {
+    const stage = error.wxStage;
+    const label = linkStages.get(stage);
+    const status = error.httpStatus;
+    const httpStatus = stage === 'code_exchange' && error.wxFailure === 'http_status'
+        && Number.isInteger(status) && status >= 100 && status <= 599 && (status < 200 || status >= 300) ? status : null;
+    const failure = httpStatus ? 'http_status'
+        : ['network', 'timeout', 'unconfirmed'].includes(error.wxFailure) ? error.wxFailure : 'unknown';
+    logger.warn('微信取码连接未完成', { stage, failure, httpStatus, refreshStageCompleted: error.tokenRefreshSucceeded === true });
+    const detail = failure === 'timeout' ? '超时' : '网络中断';
+    const Message = httpStatus ? `${label}失败（HTTP ${httpStatus}），本次未重复提交`
+        : stage === 'manual_auth' || stage === 'code_exchange'
+            ? `${label}结果未确认，本次未重复提交`
+            : `${label}${detail}，请检查运行环境的网络后重试`;
+    return { Success: false, definitive: false, Message, wxStage: stage, wxFailure: failure, ...(httpStatus && { httpStatus }) };
+}
 function nodeDiscoveryDiagnostic(error) {
     const { discoveryKind, discoveryFailure, httpStatus } = error;
     return {
@@ -614,13 +637,13 @@ async function issueFarmCode(openid, options = {}) {
             provider: credentialProvider || 'appstore',
             hostAppId: credentialHostAppId,
             providerData: credentialProviderData,
-        }, TARGET_APP_ID, { accountId: account?.id });
+        }, TARGET_APP_ID, { accountId: account?.id, isCurrent: supersededByGuard });
         try {
             code = await issueCredential();
         }
         catch (issueError) {
             if (!supersededByGuard()) return { Success: false, superseded: true, Message: '请求已取消或被更新的扫码取代' };
-            if (issueError?.wxStage === 'node_discovery') throw issueError;
+            if (isLinkFailure(issueError)) throw issueError;
             const msg = errorMessage(issueError);
             if (refreshtoken && shouldRefreshWxCredentialForCodeError(msg)) {
                 try {
@@ -683,19 +706,19 @@ async function issueFarmCode(openid, options = {}) {
                         code = await issueCredential();
                     } catch (error) {
                         const codeError = asRotatedCredentialError(error);
-                        if (codeError.wxStage !== 'node_discovery') codeError.wxStage = 'issue_code';
+                        if (!isLinkFailure(codeError)) codeError.wxStage = 'issue_code';
                         codeError.tokenRefreshSucceeded = true;
                         throw codeError;
                     }
                 }
                 catch (refreshError) {
                     const rotatedError = asRotatedCredentialError(refreshError);
-                    const discoveryFailed = rotatedError.wxStage === 'node_discovery';
-                    if (!discoveryFailed) logCredentialFailure('wx code credential stage failed', rotatedError);
+                    const linkFailed = isLinkFailure(rotatedError);
+                    if (!linkFailed) logCredentialFailure('wx code credential stage failed', rotatedError);
                     if (!supersededByGuard()) {
                         return { Success: false, superseded: true, Message: '请求已被更新的扫码取代' };
                     }
-                    if (discoveryFailed) throw rotatedError;
+                    if (linkFailed) throw rotatedError;
                     // token 刷新成功后凭证已滚动；即使换 loginBuffer 失败，也必须保存新 token。
                     if (account && (rotatedError.refreshtoken || rotatedError.accesstoken)
                         && typeof addOrUpdateAccount === 'function') {
@@ -754,12 +777,13 @@ async function issueFarmCode(openid, options = {}) {
         return { Success: true, Data: { code } };
     }
     catch (error) {
+        if (linkStages.has(error?.wxStage)) return linkFailureResult(error);
         if (error?.wxStage === 'node_discovery') {
             const diagnostic = nodeDiscoveryDiagnostic(error);
             logger.warn('微信登录节点发现失败', diagnostic);
             const { stage, httpStatus } = diagnostic;
             if (diagnostic.failure === 'unsupported_proxy') {
-                return { Success: false, definitive: false, Message: '微信登录节点查询需要 HTTP 或 HTTPS 代理，请检查服务的代理设置' };
+                return { Success: false, definitive: false, wxStage: stage, wxFailure: diagnostic.failure, Message: '微信登录节点查询需要 HTTP 或 HTTPS 代理，请检查服务的代理设置' };
             }
             if (httpStatus !== null) {
                 const Message = httpStatus === 403
@@ -767,7 +791,7 @@ async function issueFarmCode(openid, options = {}) {
                     : `微信登录节点查询失败（HTTP ${httpStatus}）`;
                 return { Success: false, definitive: false, Message, wxStage: stage, httpStatus };
             }
-            return { Success: false, definitive: false, Message: '获取 Code 失败，微信登录节点发现遇到网络问题，请稍后重试' };
+            return { Success: false, definitive: false, wxStage: stage, wxFailure: diagnostic.failure, Message: '获取 Code 失败，微信登录节点发现遇到网络问题，请稍后重试' };
         }
         logger.warn('wx code request failed', credentialFailureDiagnostic(error));
         return { Success: false, Message: `获取 Code 失败: ${humanizeWxCodeError(errorMessage(error))}` };

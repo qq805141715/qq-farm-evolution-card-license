@@ -1193,6 +1193,12 @@ async function enterFriendFarm(gid, current) {
   );
   if (current && !current()) throw new Error('好友操作账号或连接已变化');
   const reply = types.VisitEnterReply.decode(body);
+  // 旧回复可能没有农场主资料；明确冲突的土地不可用于观察、选地或写入。
+  const owner = reply.basic?.gid;
+  if (toNum(owner) && String(owner) !== String(toLong(gid))) {
+    await leaveFriendFarm(gid);
+    throw new Error('进入的农场与请求目标不一致');
+  }
   // Manual visits and automated visits observe the same server response. Consume its edge once.
   try {
     reply.__friendPresence = require('./friend-activity').noteEnterPresence(gid, reply);
@@ -1291,8 +1297,12 @@ function recordPrecheckFailure(operationId, err, inconclusive = false) {
 
 /** Check whether we can perform a remote operation on a friend's farm. */
 async function checkCanOperateRemote(gid, operationId, { requireConfirmation = false } = {}) {
+  // 除草、除虫、浇水和采摘仅兼容已确认的查询无结果码 1000020。
+  const operation = toNum(operationId);
+  const help = [10005, 10006, 10007].includes(operation);
+  const needsReply = help || operation === 10008;
   if (!types.CheckCanOperateRequest || !types.CheckCanOperateReply) {
-    if (requireConfirmation) return { canOperate: false, canStealNum: 0, deferred: true };
+    if (requireConfirmation || needsReply) return { canOperate: false, canStealNum: 0, deferred: true };
     return { canOperate: true, canStealNum: 0 };
   }
 
@@ -1309,10 +1319,16 @@ async function checkCanOperateRemote(gid, operationId, { requireConfirmation = f
       payload
     );
     const reply = types.CheckCanOperateReply.decode(body);
-    return {
-      canOperate: !!reply.can_operate,
-      canStealNum: toNum(reply.can_steal_num),
-    };
+    const canStealNum = toNum(reply.can_steal_num);
+    // Proto3 reads an omitted bool as false. Retain its presence for diagnostics
+    // only. Neither omission nor a zero steal count grants permission to help.
+    if (help && (!Object.hasOwn(reply, 'can_operate') || typeof reply.can_operate !== 'boolean')) {
+      return { canOperate: false, canStealNum, missingPermission: true };
+    }
+    if (reply.can_operate && operation === 10008 && (!Number.isSafeInteger(canStealNum) || canStealNum < 0)) {
+      return { canOperate: false, canStealNum: 0, deferred: true };
+    }
+    return { canOperate: !!reply.can_operate, canStealNum };
   } catch (err) {
     const businessError = strictServerBusinessError(err);
     const inconclusive = businessError?.code === 1000020;
@@ -1321,7 +1337,7 @@ async function checkCanOperateRemote(gid, operationId, { requireConfirmation = f
     if (inconclusive) {
       return { canOperate: true, canStealNum: 0, inconclusiveOperationId: toNum(operationId) };
     }
-    if (businessError) return { canOperate: true, canStealNum: 0 };
+    if (businessError && !needsReply) return { canOperate: true, canStealNum: 0 };
     // An unconfirmed precheck is not permission to write. Keep the visit due
     // for a fresh read through the existing scheduler, never replay here.
     return { canOperate: false, canStealNum: 0, deferred: true };
